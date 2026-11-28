@@ -1,12 +1,14 @@
 //! PC load for the stats dial: CPU, GPU and memory use, read from the counters Task Manager uses.
 
 use std::collections::HashMap;
+use std::sync::mpsc::{self, Receiver, SyncSender};
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
 
-const ROWS: usize = 3;
+const ROWS: usize = 6;
+const DEFAULT_ROWS: [&str; ROWS] = ["cpuAvg", "cpuPeak", "gpuMax", "gpu3d", "gpuMemory", "ram"];
 const DEFAULT_CPU_COLOR: &str = "#4fb3ff";
 const DEFAULT_GPU_COLOR: &str = "#49d17d";
 const DEFAULT_RAM_COLOR: &str = "#b48cff";
@@ -15,7 +17,7 @@ const DEFAULT_RAM_COLOR: &str = "#b48cff";
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct Settings {
-    /// What each of the three rows shows, top to bottom: "cpu", "gpu", "ram" or "none".
+    /// The metric for each row, from top to bottom.
     pub rows: Vec<String>,
     /// Seconds between updates.
     pub interval: f32,
@@ -29,7 +31,7 @@ pub struct Settings {
 impl Default for Settings {
     fn default() -> Self {
         Self {
-            rows: vec!["cpu".into(), "gpu".into(), "ram".into()],
+            rows: DEFAULT_ROWS.map(String::from).into(),
             interval: 1.0,
             gpu: String::new(),
             cpu_color: DEFAULT_CPU_COLOR.into(),
@@ -48,12 +50,22 @@ impl Settings {
         let mut settings: Self =
             serde_json::from_value(payload["settings"].clone()).unwrap_or_default();
         let defaults = Self::default();
-        settings.rows.resize(ROWS, "none".into());
-        for row in &mut settings.rows {
-            if !matches!(row.as_str(), "cpu" | "gpu" | "ram") {
-                *row = "none".into();
+        let mut rows = Vec::with_capacity(ROWS);
+        for row in settings.rows {
+            match row.as_str() {
+                // Existing profiles stored CPU and GPU as groups.
+                "cpu" => rows.extend(["cpuAvg".into(), "cpuPeak".into()]),
+                "gpu" => rows.extend(["gpu3d".into(), "gpuEncode".into()]),
+                "cpuAvg" | "cpuPeak" | "gpu3d" | "gpuMemory" | "gpuEncode" | "ram"
+                | "cpuUtility" | "gpuMax" => rows.push(row),
+                _ => rows.push("none".into()),
             }
         }
+        if rows == ["cpuAvg", "cpuPeak", "gpu3d", "gpuEncode", "ram"] {
+            rows = defaults.rows;
+        }
+        rows.resize(ROWS, "none".into());
+        settings.rows = rows;
         if !(0.5..=5.0).contains(&settings.interval) {
             settings.interval = defaults.interval;
         }
@@ -73,82 +85,167 @@ impl Settings {
     pub fn interval(&self) -> Duration {
         Duration::from_secs_f32(self.interval)
     }
+
+    fn layout_rows(&self) -> &[String] {
+        match self.rows.split_last() {
+            Some((last, first_five)) if last == "none" => first_five,
+            _ => &self.rows,
+        }
+    }
+
+    pub fn layout(&self) -> &'static str {
+        if self.layout_rows().len() == ROWS {
+            "layouts/stats.json"
+        } else {
+            "layouts/stats-five.json"
+        }
+    }
 }
 
 /// One reading, as percentages; `None` (or a missing GPU) when Windows didn't provide it.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Sample {
     pub cpu: Option<f64>,
-    /// Each GPU's figure, by adapter id (`luid_0x00000000_0x00012d26`).
-    pub gpus: HashMap<String, f64>,
+    pub cpu_busy: CpuBusy,
+    pub gpus: HashMap<String, GpuLoad>,
+    pub memory: Option<f64>,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct CpuBusy {
+    pub overall: Option<f64>,
+    pub peak_thread: Option<f64>,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct GpuLoad {
+    pub busiest: Option<f64>,
+    pub graphics: Option<f64>,
+    pub encode: Option<f64>,
     pub memory: Option<f64>,
 }
 
 impl Sample {
     /// `adapter` "" means the busiest GPU.
-    pub fn gpu(&self, adapter: &str) -> Option<f64> {
+    pub fn gpu(&self, adapter: &str) -> Option<&GpuLoad> {
         if adapter.is_empty() {
-            self.gpus.values().copied().reduce(f64::max)
+            self.gpus
+                .iter()
+                .max_by(|(id_a, a), (id_b, b)| {
+                    a.busiest
+                        .unwrap_or(-1.0)
+                        .total_cmp(&b.busiest.unwrap_or(-1.0))
+                        .then_with(|| id_b.cmp(id_a))
+                })
+                .map(|(_, gpu)| gpu)
         } else {
-            self.gpus.get(adapter).copied()
+            self.gpus.get(adapter)
         }
     }
+}
+
+#[cfg_attr(not(windows), allow(dead_code))]
+fn cpu_busy(readings: &[(impl AsRef<str>, f64)]) -> CpuBusy {
+    let mut busy = CpuBusy::default();
+    for (instance, value) in readings {
+        let instance = instance.as_ref();
+        let percent = value.clamp(0.0, 100.0);
+        if instance == "_Total" {
+            busy.overall = Some(percent);
+        } else if instance.split_once(',').is_some_and(|(group, logical)| {
+            group.parse::<u16>().is_ok() && logical.parse::<u16>().is_ok()
+        }) {
+            busy.peak_thread = Some(busy.peak_thread.unwrap_or(0.0).max(percent));
+        }
+    }
+    busy
 }
 
 /// Task Manager's per-GPU figure. Each engine (adapter LUID, physical GPU and engine index) is the
 /// sum of every process's use of it, and a GPU's figure is its busiest engine. Takes
 /// `GPU Engine(*)\Utilization Percentage` instance names and values; keys are lower-case adapter ids.
 #[cfg_attr(not(windows), allow(dead_code))]
-pub fn gpu_by_adapter<'a>(
-    readings: impl IntoIterator<Item = (&'a str, f64)>,
-) -> HashMap<String, f64> {
-    let mut engines: HashMap<&str, f64> = HashMap::new();
+fn gpu_by_adapter(readings: &[(impl AsRef<str>, f64)]) -> HashMap<String, GpuLoad> {
+    let mut engines: HashMap<&str, (&str, f64)> = HashMap::new();
     for (instance, percent) in readings {
-        *engines.entry(engine_of(instance)).or_default() += percent;
+        let instance = instance.as_ref();
+        let engine = instance
+            .find("luid_")
+            .map_or(instance, |start| &instance[start..]);
+        let (engine, kind) = engine.split_once("_engtype_").unwrap_or((engine, ""));
+        engines.entry(engine).or_insert((kind, 0.0)).1 += percent;
     }
-    let mut gpus: HashMap<String, f64> = HashMap::new();
-    for (engine, percent) in engines {
+    let mut gpus: HashMap<String, GpuLoad> = HashMap::new();
+    for (engine, (kind, percent)) in engines {
         let adapter = engine
             .split_once("_phys")
             .map_or(engine, |(adapter, _)| adapter)
             .to_ascii_lowercase();
-        let busiest = gpus.entry(adapter).or_default();
-        *busiest = busiest.max(percent.min(100.0));
+        let gpu = gpus.entry(adapter).or_default();
+        let percent = percent.clamp(0.0, 100.0);
+        gpu.busiest = Some(gpu.busiest.unwrap_or(0.0).max(percent));
+        if kind.eq_ignore_ascii_case("3D") {
+            gpu.graphics = Some(gpu.graphics.unwrap_or(0.0).max(percent));
+        } else if kind.eq_ignore_ascii_case("VideoEncode") {
+            gpu.encode = Some(gpu.encode.unwrap_or(0.0).max(percent));
+        }
     }
     gpus
 }
 
-/// `pid_12_luid_0x0_0x12D26_phys_0_eng_3_engtype_3D` -> `luid_0x0_0x12D26_phys_0_eng_3`.
-#[cfg_attr(not(windows), allow(dead_code))]
-fn engine_of(instance: &str) -> &str {
-    let start = instance.find("luid_").unwrap_or(0);
-    let end = instance.find("_engtype").unwrap_or(instance.len());
-    instance.get(start..end).unwrap_or(instance)
+/// Dedicated usage is reported per physical GPU, while DirectX reports capacity per adapter LUID.
+#[cfg(any(windows, test))]
+fn add_gpu_memory(
+    gpus: &mut HashMap<String, GpuLoad>,
+    readings: &[(impl AsRef<str>, f64)],
+    capacities: &HashMap<String, u64>,
+) {
+    let mut used_bytes = HashMap::<String, f64>::new();
+    for (instance, used) in readings {
+        if let Some((adapter, _)) = instance.as_ref().rsplit_once("_phys_") {
+            *used_bytes.entry(adapter.to_ascii_lowercase()).or_default() += used;
+        }
+    }
+    for (id, used) in used_bytes {
+        if let Some(&capacity) = capacities.get(&id).filter(|&&bytes| bytes > 0) {
+            gpus.entry(id).or_default().memory =
+                Some((100.0 * used / capacity as f64).clamp(0.0, 100.0));
+        }
+    }
 }
 
-/// The `setFeedback` payload for the stats layout (`layouts/stats.json`), whose rows are
-/// `row1`..`row3` with a label, bar and value each.
+/// The `setFeedback` payload for the dial's active layout.
 pub fn feedback(sample: &Sample, settings: &Settings) -> Value {
     let text = |percent: Option<f64>| percent.map_or("–".to_string(), |p| format!("{p:.0}%"));
-    let bar = |percent: Option<f64>| percent.map_or(0, |p| p.round().clamp(0.0, 100.0) as i32);
+    let bar = |percent: Option<f64>| percent.map_or(0, |p| p.clamp(0.0, 100.0) as i32);
     let mut payload = Map::new();
-    for (index, row) in settings.rows.iter().enumerate() {
+    let gpu = sample.gpu(&settings.gpu);
+    for (index, row) in settings.layout_rows().iter().enumerate() {
         let n = index + 1;
-        let shown = match row.as_str() {
-            "cpu" => Some(("CPU", sample.cpu, &settings.cpu_color)),
-            "gpu" => Some(("GPU", sample.gpu(&settings.gpu), &settings.gpu_color)),
-            "ram" => Some(("RAM", sample.memory, &settings.ram_color)),
-            _ => None,
+        let (label, percent, color) = match row.as_str() {
+            "cpuAvg" => ("CPU (A)", sample.cpu_busy.overall, &settings.cpu_color),
+            "cpuPeak" => ("CPU (P)", sample.cpu_busy.peak_thread, &settings.cpu_color),
+            "gpu3d" => (
+                "GPU (3D)",
+                gpu.and_then(|g| g.graphics),
+                &settings.gpu_color,
+            ),
+            "gpuMemory" => ("VRAM", gpu.and_then(|g| g.memory), &settings.gpu_color),
+            "gpuEncode" => ("GPU enc", gpu.and_then(|g| g.encode), &settings.gpu_color),
+            "ram" => ("RAM", sample.memory, &settings.ram_color),
+            "cpuUtility" => ("CPU util", sample.cpu, &settings.cpu_color),
+            "gpuMax" => ("GPU", gpu.and_then(|g| g.busiest), &settings.gpu_color),
+            _ => ("", None, &settings.cpu_color),
         };
-        let enabled = shown.is_some();
-        let (label, percent, color) = shown.unwrap_or(("", None, &settings.cpu_color));
+        let enabled = !label.is_empty();
+        let percent = percent.map(f64::round);
         payload.insert(
             format!("row{n}Label"),
             json!({ "value": label, "enabled": enabled }),
         );
         payload.insert(
             format!("row{n}Bar"),
-            json!({ "value": bar(percent), "bar_fill_c": color, "enabled": enabled }),
+            json!({ "value": bar(percent), "bar_fill_c": color, "enabled": percent.is_some() }),
         );
         payload.insert(
             format!("row{n}Value"),
@@ -158,10 +255,15 @@ pub fn feedback(sample: &Sample, settings: &Settings) -> Value {
     Value::Object(payload)
 }
 
-/// GPU names for the settings picker, as `(adapter id, name)`, from the adapter list DirectX keeps
-/// in the registry. Its ids match the GPU counters' (checked against `GPU Engine` instances).
 #[cfg(windows)]
-pub fn gpu_names() -> Vec<(String, String)> {
+struct Adapter {
+    id: String,
+    name: String,
+    dedicated_bytes: Option<u64>,
+}
+
+#[cfg(windows)]
+fn gpu_adapters() -> Vec<Adapter> {
     use winreg::enums::HKEY_LOCAL_MACHINE;
     use winreg::RegKey;
 
@@ -169,17 +271,26 @@ pub fn gpu_names() -> Vec<(String, String)> {
     else {
         return Vec::new();
     };
-    let mut names: Vec<(String, String)> = directx
+    directx
         .enum_keys()
         .filter_map(Result::ok)
         .filter_map(|name| {
             let adapter = directx.open_subkey(name).ok()?;
             let description: String = adapter.get_value("Description").ok()?;
             let luid: u64 = adapter.get_value("AdapterLuid").ok()?;
-            Some((adapter_id(luid), description))
+            Some(Adapter {
+                id: adapter_id(luid),
+                name: description,
+                dedicated_bytes: adapter.get_value("DedicatedVideoMemory").ok(),
+            })
         })
-        .filter(|(_, name)| name != "Microsoft Basic Render Driver")
-        .collect();
+        .filter(|adapter| adapter.name != "Microsoft Basic Render Driver")
+        .collect()
+}
+
+#[cfg(windows)]
+pub fn gpu_names() -> Vec<(String, String)> {
+    let mut names: Vec<_> = gpu_adapters().into_iter().map(|a| (a.id, a.name)).collect();
     names.sort();
     names.dedup();
     names
@@ -198,6 +309,30 @@ fn adapter_id(luid: u64) -> String {
 
 #[cfg(windows)]
 pub use pdh::Sampler;
+
+pub struct BackgroundSampler {
+    pub request: SyncSender<()>,
+    pub samples: Receiver<Sample>,
+}
+
+impl BackgroundSampler {
+    pub fn start() -> Self {
+        // A request is accepted only when the counter thread is ready for the next reading.
+        let (request, requests) = mpsc::sync_channel(0);
+        let (send, samples) = mpsc::channel();
+        std::thread::spawn(move || {
+            let Some(mut sampler) = Sampler::new() else {
+                return;
+            };
+            while requests.recv().is_ok() {
+                if send.send(sampler.sample()).is_err() {
+                    break;
+                }
+            }
+        });
+        Self { request, samples }
+    }
+}
 
 /// No counters off Windows; the dial shows dashes.
 #[cfg(not(windows))]
@@ -227,11 +362,13 @@ mod pdh {
     };
     use windows_sys::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
 
-    use super::{gpu_by_adapter, Sample};
+    use super::{add_gpu_memory, cpu_busy, gpu_adapters, gpu_by_adapter, Sample};
 
-    /// Task Manager's CPU figure (it accounts for boost clocks, unlike `% Processor Time`).
+    /// Work relative to the nominal CPU frequency, including boost.
     const CPU_COUNTER: &str = r"\Processor Information(_Total)\% Processor Utility";
+    const CPU_TIME_COUNTER: &str = r"\Processor Information(*)\% Processor Time";
     const GPU_COUNTER: &str = r"\GPU Engine(*)\Utilization Percentage";
+    const GPU_MEMORY_COUNTER: &str = r"\GPU Adapter Memory(*)\Dedicated Usage";
 
     fn wide(text: &str) -> Vec<u16> {
         text.encode_utf16().chain(Some(0)).collect()
@@ -244,7 +381,10 @@ mod pdh {
     pub struct Sampler {
         query: PDH_HQUERY,
         cpu: PDH_HCOUNTER,
+        cpu_time: PDH_HCOUNTER,
         gpu: PDH_HCOUNTER,
+        gpu_memory: PDH_HCOUNTER,
+        dedicated_bytes: HashMap<String, u64>,
     }
 
     impl Sampler {
@@ -259,10 +399,18 @@ mod pdh {
             let mut sampler = Self {
                 query,
                 cpu: null_mut(),
+                cpu_time: null_mut(),
                 gpu: null_mut(),
+                gpu_memory: null_mut(),
+                dedicated_bytes: gpu_adapters()
+                    .into_iter()
+                    .filter_map(|a| Some((a.id, a.dedicated_bytes?)))
+                    .collect(),
             };
             sampler.cpu = sampler.add(CPU_COUNTER);
+            sampler.cpu_time = sampler.add(CPU_TIME_COUNTER);
             sampler.gpu = sampler.add(GPU_COUNTER);
+            sampler.gpu_memory = sampler.add(GPU_MEMORY_COUNTER);
             // SAFETY: `query` is open.
             unsafe { PdhCollectQueryData(sampler.query) };
             Some(sampler)
@@ -283,17 +431,22 @@ mod pdh {
         }
 
         pub fn sample(&mut self) -> Sample {
-            // SAFETY: `query` is open.
-            let collected = unsafe { PdhCollectQueryData(self.query) } == 0;
-            Sample {
-                cpu: if collected { self.cpu() } else { None },
-                gpus: if collected {
-                    self.gpus()
-                } else {
-                    Default::default()
-                },
+            let mut sample = Sample {
                 memory: memory(),
+                ..Sample::default()
+            };
+            // SAFETY: `query` is open.
+            if unsafe { PdhCollectQueryData(self.query) } == 0 {
+                sample.cpu = self.cpu();
+                sample.cpu_busy = cpu_busy(&Self::readings(self.cpu_time));
+                sample.gpus = gpu_by_adapter(&Self::readings(self.gpu));
+                add_gpu_memory(
+                    &mut sample.gpus,
+                    &Self::readings(self.gpu_memory),
+                    &self.dedicated_bytes,
+                );
             }
+            sample
         }
 
         fn cpu(&self) -> Option<f64> {
@@ -309,15 +462,15 @@ mod pdh {
             (status == 0 && valid(&value)).then_some(unsafe { value.Anonymous.doubleValue })
         }
 
-        fn gpus(&self) -> HashMap<String, f64> {
-            if self.gpu.is_null() {
-                return HashMap::new();
+        fn readings(counter: PDH_HCOUNTER) -> Vec<(String, f64)> {
+            if counter.is_null() {
+                return Vec::new();
             }
             let (mut size, mut count) = (0u32, 0u32);
             // SAFETY: a null buffer asks for the size needed.
             let status = unsafe {
                 PdhGetFormattedCounterArrayW(
-                    self.gpu,
+                    counter,
                     PDH_FMT_DOUBLE,
                     &mut size,
                     &mut count,
@@ -325,7 +478,7 @@ mod pdh {
                 )
             };
             if status != PDH_MORE_DATA {
-                return HashMap::new();
+                return Vec::new();
             }
             // The buffer holds the items followed by their names; u64s keep the items aligned.
             let mut buffer = vec![0u64; (size as usize).div_ceil(8)];
@@ -333,7 +486,7 @@ mod pdh {
             // SAFETY: `buffer` is at least `size` bytes and aligned for the items.
             let status = unsafe {
                 PdhGetFormattedCounterArrayW(
-                    self.gpu,
+                    counter,
                     PDH_FMT_DOUBLE,
                     &mut size,
                     &mut count,
@@ -341,11 +494,11 @@ mod pdh {
                 )
             };
             if status != 0 {
-                return HashMap::new();
+                return Vec::new();
             }
             // SAFETY: PDH wrote `count` items at the start of `buffer`, which is still alive.
             let items = unsafe { std::slice::from_raw_parts(items_ptr, count as usize) };
-            let readings: Vec<(String, f64)> = items
+            items
                 .iter()
                 .filter(|item| valid(&item.FmtValue))
                 .map(|item| {
@@ -353,12 +506,7 @@ mod pdh {
                     // fills `doubleValue`.
                     unsafe { (name(item.szName), item.FmtValue.Anonymous.doubleValue) }
                 })
-                .collect();
-            gpu_by_adapter(
-                readings
-                    .iter()
-                    .map(|(name, percent)| (name.as_str(), *percent)),
-            )
+                .collect()
         }
     }
 
@@ -403,8 +551,8 @@ mod tests {
     const RTX: &str = "luid_0x00000000_0x00012d26";
     const IGPU: &str = "luid_0x00000000_0x00017aa1";
 
-    fn two_gpus() -> HashMap<String, f64> {
-        gpu_by_adapter([
+    fn two_gpus() -> HashMap<String, GpuLoad> {
+        gpu_by_adapter(&[
             (
                 "pid_1_luid_0x00000000_0x00012D26_phys_0_eng_0_engtype_3D",
                 40.0,
@@ -429,18 +577,34 @@ mod tests {
     fn gpu_by_adapter_takes_each_gpus_busiest_engine() {
         let gpus = two_gpus();
         assert_eq!(gpus.len(), 2);
-        assert_eq!(gpus[RTX], 77.0);
-        assert_eq!(gpus[IGPU], 60.0);
+        assert_eq!(
+            gpus[RTX],
+            GpuLoad {
+                busiest: Some(77.0),
+                graphics: Some(77.0),
+                encode: Some(19.4),
+                memory: None,
+            }
+        );
+        assert_eq!(
+            gpus[IGPU],
+            GpuLoad {
+                busiest: Some(60.0),
+                graphics: Some(60.0),
+                ..GpuLoad::default()
+            }
+        );
     }
 
     #[test]
     fn gpu_by_adapter_caps_at_100_and_handles_no_readings() {
-        let gpus = gpu_by_adapter([
+        let gpus = gpu_by_adapter(&[
             ("pid_1_luid_0x0_0x1_phys_0_eng_0_engtype_3D", 70.0),
             ("pid_2_luid_0x0_0x1_phys_0_eng_0_engtype_3D", 50.0),
         ]);
-        assert_eq!(gpus["luid_0x0_0x1"], 100.0);
-        assert!(gpu_by_adapter([]).is_empty());
+        assert_eq!(gpus["luid_0x0_0x1"].graphics, Some(100.0));
+        let empty: &[(&str, f64)] = &[];
+        assert!(gpu_by_adapter(empty).is_empty());
     }
 
     #[test]
@@ -449,8 +613,8 @@ mod tests {
             gpus: two_gpus(),
             ..Sample::default()
         };
-        assert_eq!(sample.gpu(""), Some(77.0));
-        assert_eq!(sample.gpu(IGPU), Some(60.0));
+        assert_eq!(sample.gpu(""), Some(&sample.gpus[RTX]));
+        assert_eq!(sample.gpu(IGPU), Some(&sample.gpus[IGPU]));
         assert_eq!(sample.gpu("luid_0x00000000_0x0000dead"), None);
         assert_eq!(Sample::default().gpu(""), None);
     }
@@ -468,7 +632,7 @@ mod tests {
             "rows": ["ram", "disk"], "interval": 60, "gpu": " LUID_0x00000000_0x00017AA1 ",
             "cpuColor": "red", "gpuColor": "#12ab3C",
         }}));
-        assert_eq!(parsed.rows, ["ram", "none", "none"]);
+        assert_eq!(parsed.rows, ["ram", "none", "none", "none", "none", "none"]);
         assert_eq!(parsed.interval, 1.0);
         assert_eq!(parsed.gpu, IGPU);
         assert_eq!(parsed.cpu_color, DEFAULT_CPU_COLOR);
@@ -478,12 +642,80 @@ mod tests {
     }
 
     #[test]
-    fn engine_of_falls_back_to_the_whole_name() {
-        assert_eq!(engine_of("unexpected"), "unexpected");
+    fn existing_group_settings_expand_in_the_saved_order() {
+        for old in [
+            json!(["cpu", "gpu", "ram"]),
+            json!(["cpuAvg", "cpuPeak", "gpu3d", "gpuEncode", "ram"]),
+        ] {
+            let saved = Settings::from_payload(&json!({ "settings": { "rows": old } }));
+            assert_eq!(saved.rows, DEFAULT_ROWS);
+        }
+        let settings =
+            Settings::from_payload(&json!({ "settings": { "rows": ["gpu", "ram", "cpu"] } }));
         assert_eq!(
-            engine_of("pid_9_luid_0x0_0x1_phys_0_eng_2_engtype_Copy"),
-            "luid_0x0_0x1_phys_0_eng_2"
+            settings.rows,
+            ["gpu3d", "gpuEncode", "ram", "cpuAvg", "cpuPeak", "none"]
         );
+        let settings =
+            Settings::from_payload(&json!({ "settings": { "rows": ["cpu", "gpu", "cpu"] } }));
+        assert_eq!(
+            settings.rows,
+            [
+                "cpuAvg",
+                "cpuPeak",
+                "gpu3d",
+                "gpuEncode",
+                "cpuAvg",
+                "cpuPeak"
+            ]
+        );
+    }
+
+    #[test]
+    fn gpu_detail_follows_the_busiest_card_and_keeps_engines_separate() {
+        let sample = Sample {
+            gpus: gpu_by_adapter(&[
+                ("pid_1_luid_a_phys_0_eng_0_engtype_3D", 0.0),
+                ("pid_1_luid_a_phys_0_eng_1_engtype_VideoEncode", 70.0),
+                ("pid_1_luid_a_phys_0_eng_2_engtype_VideoEncode", 15.0),
+                ("pid_2_luid_b_phys_0_eng_0_engtype_3D", 55.0),
+            ]),
+            ..Sample::default()
+        };
+        let payload = feedback(&sample, &Settings::default());
+        assert_eq!(payload["row3Label"]["value"], "GPU");
+        assert_eq!(payload["row3Value"]["value"], "70%");
+        assert_eq!(payload["row4Label"]["value"], "GPU (3D)");
+        assert_eq!(payload["row4Bar"]["value"], 0);
+        assert_eq!(payload["row4Bar"]["enabled"], true);
+        assert_eq!(payload["row4Value"]["value"], "0%");
+        let other = gpu_by_adapter(&[("pid_2_luid_b_phys_0_eng_3_engtype_Copy", 81.0)]);
+        assert_eq!(
+            other["luid_b"],
+            GpuLoad {
+                busiest: Some(81.0),
+                ..GpuLoad::default()
+            }
+        );
+    }
+
+    #[test]
+    fn cpu_busy_separates_overall_from_the_busiest_logical_processor() {
+        let busy = cpu_busy(&[
+            ("_Total", 9.0),
+            ("0,_Total", 95.0),
+            ("0,0", 0.0),
+            ("1,0", 70.0),
+        ]);
+        assert_eq!(
+            busy,
+            CpuBusy {
+                overall: Some(9.0),
+                peak_thread: Some(70.0)
+            }
+        );
+        assert_eq!(cpu_busy(&[("0,_Total", 0.0)]), CpuBusy::default());
+        assert_eq!(cpu_busy(&[("0,1", 0.0)]).peak_thread, Some(0.0));
     }
 
     /// Reads this PC's real counters: `cargo test -p qlipq-streamdeck sampler_reads -- --ignored --nocapture`.
@@ -497,7 +729,16 @@ mod tests {
         let sample = sampler.sample();
         println!("{sample:?} in {:?}", started.elapsed());
         println!("GPU names: {:?}", gpu_names());
-        for percent in [sample.cpu, sample.gpu(""), sample.memory] {
+        assert!(
+            sample.cpu.is_some_and(|p| p.is_finite() && p >= 0.0),
+            "{sample:?}"
+        );
+        for percent in [
+            sample.cpu_busy.overall,
+            sample.cpu_busy.peak_thread,
+            sample.gpu("").and_then(|g| g.busiest),
+            sample.memory,
+        ] {
             assert!(
                 matches!(percent, Some(p) if (0.0..=100.0).contains(&p)),
                 "{sample:?}"
@@ -517,44 +758,123 @@ mod tests {
     }
 
     #[test]
-    fn feedback_fills_rows_in_the_chosen_order() {
-        let sample = Sample {
-            cpu: Some(37.4),
-            gpus: HashMap::new(),
-            memory: Some(100.6),
-        };
-        let settings = Settings {
-            rows: vec!["ram".into(), "gpu".into(), "cpu".into()],
-            ..Settings::default()
-        };
-        let payload = feedback(&sample, &settings);
-        assert_eq!(payload["row1Label"]["value"], "RAM");
-        assert_eq!(payload["row1Bar"]["value"], 100);
-        assert_eq!(payload["row1Bar"]["bar_fill_c"], DEFAULT_RAM_COLOR);
-        assert_eq!(payload["row2Value"]["value"], "–", "no GPU reading");
-        assert_eq!(payload["row2Bar"]["value"], 0);
-        assert_eq!(payload["row3Value"]["value"], "37%");
-        assert_eq!(payload["row3Bar"]["value"], 37);
-    }
-
-    #[test]
-    fn feedback_hides_unused_rows_and_uses_the_chosen_gpu() {
-        let sample = Sample {
+    fn dedicated_memory_uses_the_selected_adapters_capacity_across_physical_nodes() {
+        let capacities = HashMap::from([
+            (RTX.to_owned(), 4096),
+            (IGPU.to_owned(), 1024),
+            ("luid_zero".to_owned(), 0),
+        ]);
+        let mut sample = Sample {
             gpus: two_gpus(),
             ..Sample::default()
         };
-        let settings = Settings {
-            rows: vec!["gpu".into(), "none".into(), "none".into()],
-            gpu: IGPU.into(),
-            gpu_color: "#ff0000".into(),
-            ..Settings::default()
+        add_gpu_memory(
+            &mut sample.gpus,
+            &[
+                ("luid_0x00000000_0x00012D26_phys_0", 256.0),
+                ("luid_0x00000000_0x00012D26_phys_1", 256.0),
+                ("luid_0x00000000_0x00017AA1_phys_0", 0.0),
+                ("luid_zero_phys_0", 15.0),
+                ("luid_missing_phys_0", 25.0),
+            ],
+            &capacities,
+        );
+        assert_eq!(sample.gpu("").unwrap().memory, Some(12.5));
+        assert_eq!(sample.gpu(IGPU).unwrap().memory, Some(0.0));
+        assert!(sample.gpu("luid_zero").is_none());
+        assert!(sample.gpu("luid_missing").is_none());
+
+        let mut memory_only = Sample::default();
+        add_gpu_memory(
+            &mut memory_only.gpus,
+            &[("luid_0x00000000_0x00012D26_phys_0", 2048.0)],
+            &capacities,
+        );
+        let payload = feedback(&memory_only, &Settings::default());
+        assert_eq!(payload["row3Value"]["value"], "–");
+        assert_eq!(payload["row5Value"]["value"], "50%");
+    }
+
+    #[test]
+    fn six_rows_each_have_a_left_label_a_bar_and_a_right_percentage() {
+        let layout: Value = serde_json::from_str(include_str!(
+            "../com.qcksys.qlipq.meters.sdPlugin/layouts/stats.json"
+        ))
+        .unwrap();
+        let items = layout["items"].as_array().unwrap();
+        let mut sample = Sample {
+            cpu_busy: CpuBusy {
+                overall: Some(9.0),
+                peak_thread: Some(70.0),
+            },
+            gpus: two_gpus(),
+            memory: Some(40.0),
+            ..Sample::default()
         };
-        let payload = feedback(&sample, &settings);
-        assert_eq!(payload["row1Value"]["value"], "60%");
-        assert_eq!(payload["row1Bar"]["bar_fill_c"], "#ff0000");
-        assert_eq!(payload["row1Bar"]["enabled"], true);
-        for item in ["row2Label", "row2Bar", "row2Value", "row3Bar"] {
-            assert_eq!(payload[item]["enabled"], false, "{item}");
+        add_gpu_memory(
+            &mut sample.gpus,
+            &[("luid_0x00000000_0x00012D26_phys_0", 256.0)],
+            &HashMap::from([(RTX.to_owned(), 1024)]),
+        );
+        let payload = feedback(&sample, &Settings::default());
+        assert_eq!(items.len(), 18);
+        assert_eq!(payload.as_object().unwrap().len(), 18);
+        for (i, (name, percent)) in [
+            ("CPU (A)", 9),
+            ("CPU (P)", 70),
+            ("GPU", 77),
+            ("GPU (3D)", 77),
+            ("VRAM", 25),
+            ("RAM", 40),
+        ]
+        .iter()
+        .enumerate()
+        {
+            let n = i + 1;
+            let element = |suffix| {
+                items
+                    .iter()
+                    .find(|item| item["key"] == format!("row{n}{suffix}"))
+                    .unwrap()
+            };
+            let (label, bar, value) = (element("Label"), element("Bar"), element("Value"));
+            assert_eq!(label["alignment"], "left");
+            assert_eq!(bar["type"], "bar");
+            assert_eq!(value["alignment"], "right");
+            let x = |item: &Value| item["rect"][0].as_u64().unwrap();
+            assert!(x(label) < x(bar) && x(bar) < x(value));
+            assert_eq!(payload[format!("row{n}Label")]["value"], *name);
+            assert_eq!(payload[format!("row{n}Bar")]["value"], *percent);
+            assert_eq!(
+                payload[format!("row{n}Value")]["value"],
+                format!("{percent}%")
+            );
         }
+    }
+
+    #[test]
+    fn custom_rows_keep_order_colours_and_missing_readings() {
+        let sample = Sample {
+            cpu: Some(114.0),
+            gpus: two_gpus(),
+            ..Sample::default()
+        };
+        let settings = Settings::from_payload(&json!({ "settings": {
+            "rows": ["gpuEncode", "none", "cpuUtility", "gpuMax", "gpu3d"],
+            "gpu": IGPU, "gpuColor": "#ff0000"
+        } }));
+        let payload = feedback(&sample, &settings);
+        assert_eq!(payload["row1Label"]["value"], "GPU enc");
+        assert_eq!(payload["row1Value"]["value"], "–");
+        assert_eq!(payload["row1Bar"]["enabled"], false);
+        for suffix in ["Label", "Bar", "Value"] {
+            assert_eq!(payload[format!("row2{suffix}")]["enabled"], false);
+        }
+        assert_eq!(payload["row3Value"]["value"], "114%");
+        assert_eq!(payload["row3Bar"]["value"], 100);
+        assert_eq!(payload["row4Label"]["value"], "GPU");
+        assert_eq!(payload["row4Value"]["value"], "60%");
+        assert_eq!(payload["row5Bar"]["value"], 60);
+        assert_eq!(payload["row5Bar"]["bar_fill_c"], "#ff0000");
     }
 }

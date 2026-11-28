@@ -100,6 +100,11 @@ pub fn set_feedback(context: &str, payload: Value) -> String {
     json!({ "event": "setFeedback", "context": context, "payload": payload }).to_string()
 }
 
+pub fn set_feedback_layout(context: &str, layout: &str) -> String {
+    json!({ "event": "setFeedbackLayout", "context": context, "payload": { "layout": layout } })
+        .to_string()
+}
+
 pub fn set_settings(context: &str, settings: Value) -> String {
     json!({ "event": "setSettings", "context": context, "payload": settings }).to_string()
 }

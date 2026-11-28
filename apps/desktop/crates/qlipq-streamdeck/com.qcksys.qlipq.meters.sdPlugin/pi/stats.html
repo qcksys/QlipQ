@@ -6,9 +6,12 @@
   </head>
   <body>
     <h3>Rows</h3>
-    <label><span>Top</span><select id="row1" class="row"></select></label>
-    <label><span>Middle</span><select id="row2" class="row"></select></label>
-    <label><span>Bottom</span><select id="row3" class="row"></select></label>
+    <label><span>Row 1</span><select id="row1" class="row"></select></label>
+    <label><span>Row 2</span><select id="row2" class="row"></select></label>
+    <label><span>Row 3</span><select id="row3" class="row"></select></label>
+    <label><span>Row 4</span><select id="row4" class="row"></select></label>
+    <label><span>Row 5</span><select id="row5" class="row"></select></label>
+    <label><span>Row 6</span><select id="row6" class="row"></select></label>
     <h3>Readings</h3>
     <label><span>Update every (s)</span><input id="interval" type="number" min="0.5" max="5" step="0.5" /></label>
     <label>
@@ -19,15 +22,19 @@
     <label><span>CPU</span><input id="cpuColor" type="color" /></label>
     <label><span>GPU</span><input id="gpuColor" type="color" /></label>
     <label><span>RAM</span><input id="ramColor" type="color" /></label>
-    <p>The figures match Task Manager. GPU shows the busiest part of the chosen graphics card.</p>
     <script src="pi.js"></script>
     <script>
       const field = (id) => document.getElementById(id);
-      const rows = ["row1", "row2", "row3"].map(field);
+      const rows = [...document.querySelectorAll("select.row")];
       const metrics = [
-        ["cpu", "CPU"],
-        ["gpu", "GPU"],
+        ["cpuAvg", "CPU average"],
+        ["cpuPeak", "CPU busiest thread"],
+        ["gpuMax", "GPU overall (busiest engine)"],
+        ["gpu3d", "GPU 3D"],
+        ["gpuMemory", "VRAM (dedicated GPU memory)"],
         ["ram", "RAM"],
+        ["gpuEncode", "GPU video encode"],
+        ["cpuUtility", "CPU boost-adjusted utility"],
         ["none", "Empty"],
       ];
       for (const row of rows) {
@@ -36,7 +43,7 @@
         );
       }
       const defaults = {
-        rows: ["cpu", "gpu", "ram"],
+        rows: ["cpuAvg", "cpuPeak", "gpuMax", "gpu3d", "gpuMemory", "ram"],
         interval: 1,
         gpu: "",
         cpuColor: "#4fb3ff",
@@ -55,8 +62,16 @@
 
       pi.onSettings = (settings) => {
         const saved = { ...defaults, ...settings };
+        const legacyGroups = { cpu: ["cpuAvg", "cpuPeak"], gpu: ["gpu3d", "gpuEncode"] };
+        const expanded = (Array.isArray(saved.rows) ? saved.rows : defaults.rows).flatMap(
+          (metric) => Object.hasOwn(legacyGroups, metric) ? legacyGroups[metric] : [metric],
+        );
+        const oldDefault = ["cpuAvg", "cpuPeak", "gpu3d", "gpuEncode", "ram"];
+        const readings = expanded.length === oldDefault.length && oldDefault.every((id, i) => expanded[i] === id)
+          ? defaults.rows : expanded;
         rows.forEach((row, index) => {
-          row.value = saved.rows[index] ?? "none";
+          const metric = readings[index];
+          row.value = metrics.some(([value]) => value === metric) ? metric : "none";
         });
         field("interval").value = saved.interval;
         selectGpu(saved.gpu);
