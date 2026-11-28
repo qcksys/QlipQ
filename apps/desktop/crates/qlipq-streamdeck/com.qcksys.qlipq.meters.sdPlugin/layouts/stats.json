@@ -5,84 +5,168 @@
     {
       "key": "row1Label",
       "type": "text",
-      "rect": [12, 6, 40, 24],
-      "value": "CPU",
-      "font": { "size": 14, "weight": 600 },
+      "rect": [2, 0, 54, 16],
+      "value": "CPU (A)",
+      "font": { "size": 11, "weight": 600 },
       "alignment": "left",
-      "color": "#9fabbb"
+      "color": "#d2dae5"
     },
     {
       "key": "row1Bar",
       "type": "bar",
-      "rect": [54, 13, 94, 10],
+      "rect": [57, 3, 100, 10],
       "value": 0,
       "subtype": 0,
       "border_w": 0,
-      "bar_bg_c": "#1d2430",
+      "bar_bg_c": "#374453",
       "bar_fill_c": "#4fb3ff"
     },
     {
       "key": "row1Value",
       "type": "text",
-      "rect": [150, 6, 40, 24],
+      "rect": [159, 0, 38, 16],
       "value": "–",
-      "font": { "size": 14, "weight": 600 },
+      "font": { "size": 12, "weight": 600 },
       "alignment": "right",
       "color": "#ffffff"
     },
     {
       "key": "row2Label",
       "type": "text",
-      "rect": [12, 38, 40, 24],
-      "value": "GPU",
-      "font": { "size": 14, "weight": 600 },
+      "rect": [2, 17, 54, 16],
+      "value": "CPU (P)",
+      "font": { "size": 11, "weight": 600 },
       "alignment": "left",
-      "color": "#9fabbb"
+      "color": "#d2dae5"
     },
     {
       "key": "row2Bar",
       "type": "bar",
-      "rect": [54, 45, 94, 10],
+      "rect": [57, 20, 100, 10],
       "value": 0,
       "subtype": 0,
       "border_w": 0,
-      "bar_bg_c": "#1d2430",
-      "bar_fill_c": "#49d17d"
+      "bar_bg_c": "#374453",
+      "bar_fill_c": "#4fb3ff"
     },
     {
       "key": "row2Value",
       "type": "text",
-      "rect": [150, 38, 40, 24],
+      "rect": [159, 17, 38, 16],
       "value": "–",
-      "font": { "size": 14, "weight": 600 },
+      "font": { "size": 12, "weight": 600 },
       "alignment": "right",
       "color": "#ffffff"
     },
     {
       "key": "row3Label",
       "type": "text",
-      "rect": [12, 70, 40, 24],
-      "value": "RAM",
-      "font": { "size": 14, "weight": 600 },
+      "rect": [2, 33, 54, 16],
+      "value": "GPU",
+      "font": { "size": 11, "weight": 600 },
       "alignment": "left",
-      "color": "#9fabbb"
+      "color": "#d2dae5"
     },
     {
       "key": "row3Bar",
       "type": "bar",
-      "rect": [54, 77, 94, 10],
+      "rect": [57, 36, 100, 10],
       "value": 0,
       "subtype": 0,
       "border_w": 0,
-      "bar_bg_c": "#1d2430",
-      "bar_fill_c": "#b48cff"
+      "bar_bg_c": "#374453",
+      "bar_fill_c": "#49d17d"
     },
     {
       "key": "row3Value",
       "type": "text",
-      "rect": [150, 70, 40, 24],
+      "rect": [159, 33, 38, 16],
       "value": "–",
-      "font": { "size": 14, "weight": 600 },
+      "font": { "size": 12, "weight": 600 },
+      "alignment": "right",
+      "color": "#ffffff"
+    },
+    {
+      "key": "row4Label",
+      "type": "text",
+      "rect": [2, 50, 54, 16],
+      "value": "GPU (3D)",
+      "font": { "size": 11, "weight": 600 },
+      "alignment": "left",
+      "color": "#d2dae5"
+    },
+    {
+      "key": "row4Bar",
+      "type": "bar",
+      "rect": [57, 53, 100, 10],
+      "value": 0,
+      "subtype": 0,
+      "border_w": 0,
+      "bar_bg_c": "#374453",
+      "bar_fill_c": "#49d17d"
+    },
+    {
+      "key": "row4Value",
+      "type": "text",
+      "rect": [159, 50, 38, 16],
+      "value": "–",
+      "font": { "size": 12, "weight": 600 },
+      "alignment": "right",
+      "color": "#ffffff"
+    },
+    {
+      "key": "row5Label",
+      "type": "text",
+      "rect": [2, 67, 54, 16],
+      "value": "VRAM",
+      "font": { "size": 11, "weight": 600 },
+      "alignment": "left",
+      "color": "#d2dae5"
+    },
+    {
+      "key": "row5Bar",
+      "type": "bar",
+      "rect": [57, 70, 100, 10],
+      "value": 0,
+      "subtype": 0,
+      "border_w": 0,
+      "bar_bg_c": "#374453",
+      "bar_fill_c": "#49d17d"
+    },
+    {
+      "key": "row5Value",
+      "type": "text",
+      "rect": [159, 67, 38, 16],
+      "value": "–",
+      "font": { "size": 12, "weight": 600 },
+      "alignment": "right",
+      "color": "#ffffff"
+    },
+    {
+      "key": "row6Label",
+      "type": "text",
+      "rect": [2, 83, 54, 16],
+      "value": "RAM",
+      "font": { "size": 11, "weight": 600 },
+      "alignment": "left",
+      "color": "#d2dae5"
+    },
+    {
+      "key": "row6Bar",
+      "type": "bar",
+      "rect": [57, 86, 100, 10],
+      "value": 0,
+      "subtype": 0,
+      "border_w": 0,
+      "bar_bg_c": "#374453",
+      "bar_fill_c": "#b48cff"
+    },
+    {
+      "key": "row6Value",
+      "type": "text",
+      "rect": [159, 83, 38, 16],
+      "value": "–",
+      "font": { "size": 12, "weight": 600 },
       "alignment": "right",
       "color": "#ffffff"
     }

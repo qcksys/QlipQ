@@ -21,12 +21,14 @@ saves from other keys or hotkeys, and its warning triangle shows a failed save, 
 the buffer is stopped (`src/replay.rs`).
 
 **PC Stats** (dial) shows CPU, GPU and memory use on the touch strip, updated once a second while the
-dial is on screen. It reads the counters Task Manager uses (`src/stats.rs`):
+dial is on screen. It reads Windows counters in `src/stats.rs`.
 
-- CPU: `\Processor Information(_Total)\% Processor Utility`;
-- GPU: `\GPU Engine(*)\Utilization Percentage`, summed per engine across processes; the figure is
-  the busiest engine on any GPU, as Task Manager shows per GPU;
-- memory: in-use RAM (`GlobalMemoryStatusEx`) as a share of the total.
+- CPU (A) and CPU (P) use `\Processor Information(*)\% Processor Time` for whole-CPU busy time
+  and the busiest logical processor. CPU utility uses `\Processor Information(_Total)\% Processor Utility`.
+- GPU shows `\GPU Engine(*)\Utilization Percentage`, summed across processes per physical engine.
+  GPU shows the busiest engine on the selected adapter. GPU (3D) shows its busiest 3D engine.
+- VRAM divides `\GPU Adapter Memory(*)\Dedicated Usage` by the same adapter's `DedicatedVideoMemory` in the DirectX registry.
+- RAM shows in-use physical memory (`GlobalMemoryStatusEx`) as a share of the total.
 
 **Set Output Device** (key) makes a device Windows' Default output (the console and multimedia
 roles) and its Communications output in one press, through Windows' undocumented
@@ -59,7 +61,7 @@ range (`Settings::from_payload` in `state.rs`, `replay.rs` and `stats.rs`).
 | --------------- | --------------------------------------------------------------------------------------------------------------------- |
 | OBS Input Meter | `input`, `label` (input name), `step` (0.2 dB), `floor` (-60 dB), `falloff` (100 %/s), `press` (`mute` or `none`)      |
 | OBS Save Replay | `label` (Save Replay), `holdAction` (`toggle` or `none`), `hold` (0.5 s), `confirm` (`all` or `own`)                  |
-| PC Stats        | `rows` (`cpu`, `gpu`, `ram`, `none` × 3), `interval` (1 s), `gpu` ("" = busiest), `cpuColor`, `gpuColor`, `ramColor` |
+| PC Stats        | `rows` (six metrics, default `cpuAvg`, `cpuPeak`, `gpuMax`, `gpu3d`, `gpuMemory`, `ram`), `interval` (1 s), `gpu` ("" = busiest), `cpuColor`, `gpuColor`, `ramColor` |
 | Set Output Device | `deviceId` (the Windows MMDevice endpoint id), `label` (from the device name)                                       |
 | QlipQ keys      | `label` (the action's name); Export also `whileExporting` (`cancel` or `nothing`)                                      |
 | QlipQ Scrub     | `unit` (`frames` or `seconds`), `amount` (1), `press` (`play` or `none`)                                              |

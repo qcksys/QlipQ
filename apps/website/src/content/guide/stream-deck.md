@@ -80,11 +80,24 @@ The key shows the buffer's state: red with **Buffer on** while it's running, **B
 
 ## PC Stats
 
-Drag **PC Stats** onto a dial to show **CPU**, **GPU** and **RAM** use on the touch strip. The figures match Task Manager: GPU is the busiest part of the graphics card, and RAM is the share of memory in use. Turning or pressing the dial does nothing. PC Stats doesn't need OBS.
+Drag **PC Stats** onto a dial to show **CPU**, **GPU** and **RAM** use on the touch strip. Windows collects the readings in the background so the audio meters can keep updating while a reading is pending. Turning or pressing the dial does nothing. PC Stats doesn't need OBS.
+
+Each row shows the metric name on the left, a usage bar in the middle and a percentage on the right. Set **Row 6** to **Empty** to give the first five rows larger text and thicker bars. A dash means Windows has no reading.
+
+| Default row | What it measures                                                                               |
+| ----------- | ---------------------------------------------------------------------------------------------- |
+| CPU (A)     | Average busy time across all logical processors.                                               |
+| CPU (P)     | Busy time on the busiest logical processor during the same interval.                           |
+| GPU         | Overall load on the selected card, measured by its busiest engine.                             |
+| GPU (3D)    | Use of the selected card’s 3D engine across applications, including games and OBS compositing. |
+| VRAM        | Dedicated GPU memory in use as a percentage of the selected card’s dedicated memory capacity.  |
+| RAM         | Share of physical memory in use.                                                               |
+
+The optional **CPU util** row shows boost-adjusted CPU usage, which can exceed 100%. **GPU enc** shows the selected card’s video encoder load.
 
 | Setting      | Default             | What it does                                                                                                                             |
 | ------------ | ------------------- | ---------------------------------------------------------------------------------------------------------------------------------------- |
-| Rows         | CPU, GPU, RAM       | What the top, middle and bottom rows show. Set a row to **Empty** to leave it blank.                                                     |
+| Rows         | As listed above     | Choose the reading for each of the six rows, or **Empty** to leave a row blank.                                                          |
 | Update every | 1 s                 | How often the readings refresh (0.5 to 5 seconds).                                                                                       |
 | GPU          | Busiest GPU         | On a PC with more than one graphics card, choose which one to show, e.g. a dedicated card rather than the processor's built-in graphics. |
 | Bar colours  | Blue, green, purple | The colour of the CPU, GPU and RAM bars.                                                                                                 |

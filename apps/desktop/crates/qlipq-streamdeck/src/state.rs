@@ -11,7 +11,7 @@ use tokio::sync::mpsc::UnboundedSender;
 use crate::audio::{self, Audio};
 use crate::obs::{self, ObsEvent};
 use crate::replay::{self, Press};
-use crate::stats::{self, Sampler};
+use crate::stats::{self, BackgroundSampler};
 use crate::{log, meter, streamdeck};
 
 mod keys;
@@ -28,8 +28,6 @@ const DEFAULT_STEP_DB: f32 = 0.2;
 const STATE_RETRY: Duration = Duration::from_secs(1);
 /// Ticks are 66 ms apart, so a dial counts as due slightly early rather than a whole tick late.
 const STATS_TOLERANCE: Duration = Duration::from_millis(100);
-/// Sampling runs on the same thread as the meters, so a slower sample is worth logging.
-const SLOW_SAMPLE: Duration = Duration::from_millis(50);
 /// obs-websocket's NotReady status code.
 const OBS_NOT_READY: i64 = 207;
 const WHITE: &str = "#ffffff";
@@ -229,7 +227,7 @@ pub struct App {
     keys: ObsKeys,
     qlipq: Qlipq,
     stats_dials: HashMap<String, StatsDial>,
-    sampler: Option<Sampler>,
+    sampler: Option<BackgroundSampler>,
     sample: Option<stats::Sample>,
     output_keys: HashMap<String, OutputKey>,
     /// Opened with the first output key; needs `audio_events` to report device changes on.
@@ -423,7 +421,7 @@ impl App {
         match event {
             "willAppear" | "didReceiveSettings" => {
                 if self.sampler.is_none() {
-                    self.sampler = Sampler::new();
+                    self.sampler = Some(BackgroundSampler::start());
                     self.last_sample = Instant::now();
                 }
                 let mut dial = StatsDial {
@@ -431,6 +429,14 @@ impl App {
                     sent: None,
                     last_sent: None,
                 };
+                let layout = dial.settings.layout();
+                if event == "willAppear"
+                    || self.stats_dials.get(&context).map(|d| d.settings.layout()) != Some(layout)
+                {
+                    let _ = self
+                        .streamdeck
+                        .send(streamdeck::set_feedback_layout(&context, layout));
+                }
                 // Show the last reading straight away rather than dashes until the next sample.
                 self.send_stats(&context, &mut dial, Instant::now());
                 self.stats_dials.insert(context, dial);
@@ -611,22 +617,21 @@ impl App {
         else {
             return;
         };
-        if now.duration_since(self.last_sample) < interval {
-            return;
-        }
-        let Some(sampler) = self.sampler.as_mut() else {
+        let Some(sampler) = &self.sampler else {
             return;
         };
-        self.last_sample = now;
-        let started = Instant::now();
-        let sample = sampler.sample();
-        let took = started.elapsed();
-        if took > SLOW_SAMPLE && self.logged_failures.insert("slow PC stats sample".into()) {
-            log::write(&format!(
-                "PC stats sample took {} ms, which delays the meters",
-                took.as_millis()
-            ));
+        if now.duration_since(self.last_sample) >= interval && sampler.request.try_send(()).is_ok()
+        {
+            self.last_sample = now;
         }
+        let sample = match sampler.samples.try_recv() {
+            Ok(sample) => sample,
+            Err(std::sync::mpsc::TryRecvError::Empty) => return,
+            Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                self.sampler = None;
+                return;
+            }
+        };
         self.sample = Some(sample);
         let mut dials = std::mem::take(&mut self.stats_dials);
         for (context, dial) in &mut dials {
@@ -1321,8 +1326,16 @@ mod tests {
     fn sample() -> stats::Sample {
         stats::Sample {
             cpu: Some(12.0),
-            gpus: HashMap::from([("luid_0x00000000_0x00012d26".to_string(), 80.0)]),
+            gpus: HashMap::from([(
+                "luid_0x00000000_0x00012d26".to_string(),
+                stats::GpuLoad {
+                    busiest: Some(80.0),
+                    graphics: Some(80.0),
+                    ..Default::default()
+                },
+            )]),
             memory: Some(40.0),
+            ..Default::default()
         }
     }
 
@@ -1334,15 +1347,88 @@ mod tests {
         app.on_streamdeck(
             json!({ "event": "willAppear", "action": STATS_UUID, "context": "dial-4" }),
         );
+        let layout: Value = serde_json::from_str(&streamdeck_rx.try_recv().unwrap()).unwrap();
+        assert_eq!(layout["event"], "setFeedbackLayout");
+        assert_eq!(layout["payload"]["layout"], "layouts/stats.json");
         let sent: Value = serde_json::from_str(&streamdeck_rx.try_recv().unwrap()).unwrap();
         assert_eq!(sent["event"], "setFeedback");
         assert_eq!(sent["context"], "dial-4");
-        assert_eq!(sent["payload"]["row2Value"]["value"], "80%");
+        assert_eq!(sent["payload"]["row3Value"]["value"], "80%");
 
         app.on_streamdeck(
             json!({ "event": "willDisappear", "action": STATS_UUID, "context": "dial-4" }),
         );
         assert!(app.stats_dials.is_empty());
+    }
+
+    #[test]
+    fn stats_dial_switches_layout_before_sending_the_rows() {
+        let (streamdeck, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let mut app = App::new(streamdeck);
+        app.sample = Some(sample());
+        let mut read = || serde_json::from_str::<Value>(&rx.try_recv().unwrap()).unwrap();
+        for (event, last, layout, count) in [
+            ("willAppear", "none", "layouts/stats-five.json", 5),
+            ("didReceiveSettings", "gpu3d", "layouts/stats.json", 6),
+            ("didReceiveSettings", "none", "layouts/stats-five.json", 5),
+        ] {
+            app.on_streamdeck(json!({
+                "event": event, "action": STATS_UUID, "context": "dial",
+                "payload": { "settings": { "rows": ["cpuAvg", "cpuPeak", "gpuMax", "gpuMemory", "ram", last] } }
+            }));
+            let switch = read();
+            assert_eq!(switch["event"], "setFeedbackLayout");
+            assert_eq!(switch["payload"]["layout"], layout);
+            let feedback = read();
+            assert_eq!(feedback["event"], "setFeedback");
+            assert_eq!(feedback["payload"].as_object().unwrap().len(), count * 3);
+            assert_eq!(feedback["payload"]["row4Label"]["value"], "VRAM");
+            assert_eq!(feedback["payload"]["row5Label"]["value"], "RAM");
+        }
+    }
+
+    #[test]
+    fn audio_feedback_continues_while_pc_counters_are_busy() {
+        let (streamdeck, mut received) = tokio::sync::mpsc::unbounded_channel();
+        let mut app = App::new(streamdeck);
+        let (request, _busy_worker) = std::sync::mpsc::sync_channel(0);
+        let (finish, samples) = std::sync::mpsc::channel();
+        app.sampler = Some(stats::BackgroundSampler { request, samples });
+        app.on_streamdeck(
+            json!({ "event": "willAppear", "action": STATS_UUID, "context": "stats" }),
+        );
+        let (obs, _requests) = tokio::sync::mpsc::unbounded_channel();
+        app.on_obs(ObsEvent::Connected(obs));
+        app.on_streamdeck(json!({
+            "event": "willAppear", "action": ACTION_UUID, "context": "mic",
+            "payload": { "settings": { "input": "Mic/Aux" } }
+        }));
+        app.on_obs_event(&json!({
+            "eventType": "InputVolumeChanged", "eventData": { "inputName": "Mic/Aux", "inputVolumeDb": 0.0 }
+        }));
+        let levels = |peak: f64| {
+            json!({
+                "eventType": "InputVolumeMeters", "eventData": { "inputs": [
+                    { "inputName": "Mic/Aux", "inputLevelsMul": [[peak, peak, peak]] }
+                ] }
+            })
+        };
+        app.on_obs_event(&levels(0.0));
+        app.last_sample = Instant::now() - Duration::from_secs(2);
+        app.tick();
+        streamdeck_events(&mut received);
+
+        app.on_obs_event(&levels(1.0));
+        app.tick();
+        let feedback: Value = serde_json::from_str(&received.try_recv().unwrap()).unwrap();
+        assert_eq!(feedback["context"], "mic");
+        assert_eq!(feedback["payload"]["meterL"], 100);
+        finish.send(sample()).unwrap();
+        app.stats_dials.get_mut("stats").unwrap().last_sent = None;
+        app.tick();
+        let feedback: Value = serde_json::from_str(&received.try_recv().unwrap()).unwrap();
+        assert_eq!(feedback["context"], "stats");
+        assert_eq!(feedback["payload"]["row3Value"]["value"], "80%");
     }
 
     #[test]

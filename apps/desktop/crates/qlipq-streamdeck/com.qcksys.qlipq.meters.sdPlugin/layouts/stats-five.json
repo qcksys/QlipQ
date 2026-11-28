@@ -1,0 +1,146 @@
+{
+  "$schema": "https://schemas.elgato.com/streamdeck/plugins/layout.json",
+  "id": "qlipq-stats-five",
+  "items": [
+    {
+      "key": "row1Label",
+      "type": "text",
+      "rect": [1, 0, 62, 20],
+      "value": "CPU (A)",
+      "font": { "size": 14, "weight": 600 },
+      "alignment": "left",
+      "color": "#d2dae5"
+    },
+    {
+      "key": "row1Bar",
+      "type": "bar",
+      "rect": [63, 2, 97, 16],
+      "value": 0,
+      "subtype": 0,
+      "border_w": 0,
+      "bar_bg_c": "#374453",
+      "bar_fill_c": "#4fb3ff"
+    },
+    {
+      "key": "row1Value",
+      "type": "text",
+      "rect": [160, 0, 39, 20],
+      "value": "–",
+      "font": { "size": 15, "weight": 600 },
+      "alignment": "right",
+      "color": "#ffffff"
+    },
+    {
+      "key": "row2Label",
+      "type": "text",
+      "rect": [1, 20, 62, 20],
+      "value": "CPU (P)",
+      "font": { "size": 14, "weight": 600 },
+      "alignment": "left",
+      "color": "#d2dae5"
+    },
+    {
+      "key": "row2Bar",
+      "type": "bar",
+      "rect": [63, 22, 97, 16],
+      "value": 0,
+      "subtype": 0,
+      "border_w": 0,
+      "bar_bg_c": "#374453",
+      "bar_fill_c": "#4fb3ff"
+    },
+    {
+      "key": "row2Value",
+      "type": "text",
+      "rect": [160, 20, 39, 20],
+      "value": "–",
+      "font": { "size": 15, "weight": 600 },
+      "alignment": "right",
+      "color": "#ffffff"
+    },
+    {
+      "key": "row3Label",
+      "type": "text",
+      "rect": [1, 40, 62, 20],
+      "value": "GPU",
+      "font": { "size": 14, "weight": 600 },
+      "alignment": "left",
+      "color": "#d2dae5"
+    },
+    {
+      "key": "row3Bar",
+      "type": "bar",
+      "rect": [63, 42, 97, 16],
+      "value": 0,
+      "subtype": 0,
+      "border_w": 0,
+      "bar_bg_c": "#374453",
+      "bar_fill_c": "#49d17d"
+    },
+    {
+      "key": "row3Value",
+      "type": "text",
+      "rect": [160, 40, 39, 20],
+      "value": "–",
+      "font": { "size": 15, "weight": 600 },
+      "alignment": "right",
+      "color": "#ffffff"
+    },
+    {
+      "key": "row4Label",
+      "type": "text",
+      "rect": [1, 60, 62, 20],
+      "value": "VRAM",
+      "font": { "size": 14, "weight": 600 },
+      "alignment": "left",
+      "color": "#d2dae5"
+    },
+    {
+      "key": "row4Bar",
+      "type": "bar",
+      "rect": [63, 62, 97, 16],
+      "value": 0,
+      "subtype": 0,
+      "border_w": 0,
+      "bar_bg_c": "#374453",
+      "bar_fill_c": "#49d17d"
+    },
+    {
+      "key": "row4Value",
+      "type": "text",
+      "rect": [160, 60, 39, 20],
+      "value": "–",
+      "font": { "size": 15, "weight": 600 },
+      "alignment": "right",
+      "color": "#ffffff"
+    },
+    {
+      "key": "row5Label",
+      "type": "text",
+      "rect": [1, 80, 62, 20],
+      "value": "RAM",
+      "font": { "size": 14, "weight": 600 },
+      "alignment": "left",
+      "color": "#d2dae5"
+    },
+    {
+      "key": "row5Bar",
+      "type": "bar",
+      "rect": [63, 82, 97, 16],
+      "value": 0,
+      "subtype": 0,
+      "border_w": 0,
+      "bar_bg_c": "#374453",
+      "bar_fill_c": "#b48cff"
+    },
+    {
+      "key": "row5Value",
+      "type": "text",
+      "rect": [160, 80, 39, 20],
+      "value": "–",
+      "font": { "size": 15, "weight": 600 },
+      "alignment": "right",
+      "color": "#ffffff"
+    }
+  ]
+}
