@@ -447,12 +447,19 @@ impl App {
             "propertyInspectorDidAppear" => {
                 // Offer only GPUs the counters currently report, when there are any.
                 let seen = self.sample.as_ref().map(|sample| &sample.gpus);
-                let gpus: Vec<Value> = stats::gpu_names()
+                let mut names: Vec<String> = stats::gpu_names()
                     .into_iter()
                     .filter(|(id, _)| {
                         seen.is_none_or(|seen| seen.is_empty() || seen.contains_key(id))
                     })
-                    .map(|(id, name)| json!({ "id": id, "name": name }))
+                    .map(|(_, name)| name)
+                    .collect();
+                names.sort();
+                names.dedup();
+                // The dial saves `id`, which is the adapter's name: Windows reassigns LUIDs at boot.
+                let gpus: Vec<Value> = names
+                    .iter()
+                    .map(|name| json!({ "id": name, "name": name }))
                     .collect();
                 let _ = self.streamdeck.send(streamdeck::send_to_property_inspector(
                     STATS_UUID,
@@ -1507,6 +1514,11 @@ mod tests {
         }));
         let sent: Value = serde_json::from_str(&streamdeck_rx.try_recv().unwrap()).unwrap();
         assert_eq!(sent["event"], "sendToPropertyInspector");
-        assert!(sent["payload"]["gpus"].is_array());
+        let gpus = sent["payload"]["gpus"].as_array().unwrap();
+        assert!(
+            gpus.iter()
+                .all(|gpu| gpu["id"].is_string() && gpu["id"] == gpu["name"]),
+            "{gpus:?}"
+        );
     }
 }

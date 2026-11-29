@@ -61,7 +61,7 @@ range (`Settings::from_payload` in `state.rs`, `replay.rs` and `stats.rs`).
 | --------------- | --------------------------------------------------------------------------------------------------------------------- |
 | OBS Input Meter | `input`, `label` (input name), `step` (0.2 dB), `floor` (-60 dB), `falloff` (100 %/s), `press` (`mute` or `none`)      |
 | OBS Save Replay | `label` (Save Replay), `holdAction` (`toggle` or `none`), `hold` (0.5 s), `confirm` (`all` or `own`)                  |
-| PC Stats        | `rows` (six metrics, default `cpuAvg`, `cpuPeak`, `gpuMax`, `gpu3d`, `gpuMemory`, `ram`), `interval` (1 s), `gpu` ("" = busiest), `cpuColor`, `gpuColor`, `ramColor` |
+| PC Stats        | `rows` (six metrics, default `cpuAvg`, `cpuPeak`, `gpuMax`, `gpu3d`, `gpuMemory`, `ram`), `interval` (1 s), `gpu` ("" = busiest, else the adapter name), `cpuColor`, `gpuColor`, `ramColor` |
 | Set Output Device | `deviceId` (the Windows MMDevice endpoint id), `label` (from the device name)                                       |
 | QlipQ keys      | `label` (the action's name); Export also `whileExporting` (`cancel` or `nothing`)                                      |
 | QlipQ Scrub     | `unit` (`frames` or `seconds`), `amount` (1), `press` (`play` or `none`)                                              |
@@ -69,6 +69,8 @@ range (`Settings::from_payload` in `state.rs`, `replay.rs` and `stats.rs`).
 
 The PC Stats GPU picker gets its names from the adapters DirectX lists under
 `HKLM\SOFTWARE\Microsoft\DirectX`, whose `AdapterLuid` values match the GPU counters' instance names.
+The dial saves the adapter's name rather than its LUID, because Windows assigns LUIDs at every boot.
+Identical cards share a name, so the dial shows the busier of them.
 The dial samples as often as its fastest visible dial wants, and each dial refreshes on its own interval.
 
 The plugin is a native Windows binary. It talks to Stream Deck over the plugin WebSocket
