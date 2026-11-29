@@ -51,8 +51,13 @@
         ramColor: "#b48cff",
       };
 
-      /** Selects the saved GPU, keeping an entry for it if this PC no longer reports it. */
-      function selectGpu(id) {
+      /**
+       * Selects the saved GPU, keeping an entry for it if this PC no longer reports it. Earlier
+       * versions saved the adapter LUID, which Windows reassigns at every boot, so the plugin
+       * shows the busiest GPU for those.
+       */
+      function selectGpu(saved) {
+        const id = saved.toLowerCase().startsWith("luid_") ? "" : saved;
         const select = field("gpu");
         if (![...select.options].some((option) => option.value === id)) {
           select.append(Object.assign(document.createElement("option"), { value: id, text: "Saved GPU (not found)" }));

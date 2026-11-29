@@ -21,7 +21,7 @@ pub struct Settings {
     pub rows: Vec<String>,
     /// Seconds between updates.
     pub interval: f32,
-    /// The GPU to show: "" for the busiest one, or an adapter id from `gpu_names`.
+    /// The GPU to show: "" for the busiest one, or an adapter name from `gpu_names`.
     pub gpu: String,
     pub cpu_color: String,
     pub gpu_color: String,
@@ -69,7 +69,11 @@ impl Settings {
         if !(0.5..=5.0).contains(&settings.interval) {
             settings.interval = defaults.interval;
         }
-        settings.gpu = settings.gpu.trim().to_ascii_lowercase();
+        settings.gpu = settings.gpu.trim().to_string();
+        // Earlier versions saved the adapter LUID, which Windows reassigns at every boot.
+        if settings.gpu.to_ascii_lowercase().starts_with("luid_") {
+            settings.gpu.clear();
+        }
         for (color, default) in [
             (&mut settings.cpu_color, defaults.cpu_color),
             (&mut settings.gpu_color, defaults.gpu_color),
@@ -108,6 +112,8 @@ pub struct Sample {
     pub cpu: Option<f64>,
     pub cpu_busy: CpuBusy,
     pub gpus: HashMap<String, GpuLoad>,
+    /// Adapter names by the adapter ids in `gpus`.
+    pub gpu_names: HashMap<String, String>,
     pub memory: Option<f64>,
 }
 
@@ -126,21 +132,18 @@ pub struct GpuLoad {
 }
 
 impl Sample {
-    /// `adapter` "" means the busiest GPU.
-    pub fn gpu(&self, adapter: &str) -> Option<&GpuLoad> {
-        if adapter.is_empty() {
-            self.gpus
-                .iter()
-                .max_by(|(id_a, a), (id_b, b)| {
-                    a.busiest
-                        .unwrap_or(-1.0)
-                        .total_cmp(&b.busiest.unwrap_or(-1.0))
-                        .then_with(|| id_b.cmp(id_a))
-                })
-                .map(|(_, gpu)| gpu)
-        } else {
-            self.gpus.get(adapter)
-        }
+    /// The busiest GPU with this adapter name, or of all GPUs when `name` is "".
+    pub fn gpu(&self, name: &str) -> Option<&GpuLoad> {
+        self.gpus
+            .iter()
+            .filter(|(id, _)| name.is_empty() || self.gpu_names.get(*id).is_some_and(|n| n == name))
+            .max_by(|(id_a, a), (id_b, b)| {
+                a.busiest
+                    .unwrap_or(-1.0)
+                    .total_cmp(&b.busiest.unwrap_or(-1.0))
+                    .then_with(|| id_b.cmp(id_a))
+            })
+            .map(|(_, gpu)| gpu)
     }
 }
 
@@ -385,6 +388,7 @@ mod pdh {
         gpu: PDH_HCOUNTER,
         gpu_memory: PDH_HCOUNTER,
         dedicated_bytes: HashMap<String, u64>,
+        gpu_names: HashMap<String, String>,
     }
 
     impl Sampler {
@@ -396,16 +400,18 @@ mod pdh {
             if unsafe { PdhOpenQueryW(null(), 0, &mut query) } != 0 {
                 return None;
             }
+            let adapters = gpu_adapters();
             let mut sampler = Self {
                 query,
                 cpu: null_mut(),
                 cpu_time: null_mut(),
                 gpu: null_mut(),
                 gpu_memory: null_mut(),
-                dedicated_bytes: gpu_adapters()
-                    .into_iter()
-                    .filter_map(|a| Some((a.id, a.dedicated_bytes?)))
+                dedicated_bytes: adapters
+                    .iter()
+                    .filter_map(|a| Some((a.id.clone(), a.dedicated_bytes?)))
                     .collect(),
+                gpu_names: adapters.into_iter().map(|a| (a.id, a.name)).collect(),
             };
             sampler.cpu = sampler.add(CPU_COUNTER);
             sampler.cpu_time = sampler.add(CPU_TIME_COUNTER);
@@ -432,6 +438,7 @@ mod pdh {
 
         pub fn sample(&mut self) -> Sample {
             let mut sample = Sample {
+                gpu_names: self.gpu_names.clone(),
                 memory: memory(),
                 ..Sample::default()
             };
@@ -550,6 +557,15 @@ mod tests {
 
     const RTX: &str = "luid_0x00000000_0x00012d26";
     const IGPU: &str = "luid_0x00000000_0x00017aa1";
+    const RTX_NAME: &str = "NVIDIA GeForce RTX 4090";
+    const IGPU_NAME: &str = "AMD Radeon(TM) Graphics";
+
+    fn two_gpu_names() -> HashMap<String, String> {
+        HashMap::from([
+            (RTX.to_owned(), RTX_NAME.to_owned()),
+            (IGPU.to_owned(), IGPU_NAME.to_owned()),
+        ])
+    }
 
     fn two_gpus() -> HashMap<String, GpuLoad> {
         gpu_by_adapter(&[
@@ -597,6 +613,18 @@ mod tests {
     }
 
     #[test]
+    fn a_gpu_saved_by_luid_before_a_reboot_shows_the_busiest_gpu() {
+        let sample = Sample {
+            gpus: two_gpus(),
+            ..Sample::default()
+        };
+        let settings = Settings::from_payload(&json!({ "settings": {
+            "gpu": "luid_0x00000000_0x0001101f", "rows": ["gpuMax"]
+        } }));
+        assert_eq!(feedback(&sample, &settings)["row1Value"]["value"], "77%");
+    }
+
+    #[test]
     fn gpu_by_adapter_caps_at_100_and_handles_no_readings() {
         let gpus = gpu_by_adapter(&[
             ("pid_1_luid_0x0_0x1_phys_0_eng_0_engtype_3D", 70.0),
@@ -608,15 +636,21 @@ mod tests {
     }
 
     #[test]
-    fn sample_gpu_is_the_busiest_or_the_chosen_one() {
-        let sample = Sample {
+    fn sample_gpu_is_the_busiest_or_the_one_with_the_chosen_name() {
+        let mut sample = Sample {
             gpus: two_gpus(),
+            gpu_names: two_gpu_names(),
             ..Sample::default()
         };
         assert_eq!(sample.gpu(""), Some(&sample.gpus[RTX]));
-        assert_eq!(sample.gpu(IGPU), Some(&sample.gpus[IGPU]));
-        assert_eq!(sample.gpu("luid_0x00000000_0x0000dead"), None);
+        assert_eq!(sample.gpu(IGPU_NAME), Some(&sample.gpus[IGPU]));
+        assert_eq!(sample.gpu("Intel(R) Arc(TM) A770 Graphics"), None);
         assert_eq!(Sample::default().gpu(""), None);
+        // Identical cards share a name, so the busier one is shown.
+        sample
+            .gpu_names
+            .insert(IGPU.to_owned(), RTX_NAME.to_owned());
+        assert_eq!(sample.gpu(RTX_NAME), Some(&sample.gpus[RTX]));
     }
 
     #[test]
@@ -629,16 +663,19 @@ mod tests {
     fn settings_default_and_sanitise() {
         assert_eq!(Settings::from_payload(&json!({})), Settings::default());
         let parsed = Settings::from_payload(&json!({ "settings": {
-            "rows": ["ram", "disk"], "interval": 60, "gpu": " LUID_0x00000000_0x00017AA1 ",
+            "rows": ["ram", "disk"], "interval": 60, "gpu": " AMD Radeon(TM) Graphics ",
             "cpuColor": "red", "gpuColor": "#12ab3C",
         }}));
         assert_eq!(parsed.rows, ["ram", "none", "none", "none", "none", "none"]);
         assert_eq!(parsed.interval, 1.0);
-        assert_eq!(parsed.gpu, IGPU);
+        assert_eq!(parsed.gpu, IGPU_NAME);
         assert_eq!(parsed.cpu_color, DEFAULT_CPU_COLOR);
         assert_eq!(parsed.gpu_color, "#12ab3C");
-        let parsed = Settings::from_payload(&json!({ "settings": { "interval": 2.5 } }));
+        let parsed = Settings::from_payload(&json!({ "settings": {
+            "interval": 2.5, "gpu": " LUID_0x00000000_0x00017AA1 "
+        } }));
         assert_eq!(parsed.interval(), Duration::from_millis(2500));
+        assert_eq!(parsed.gpu, "");
     }
 
     #[test]
@@ -750,7 +787,7 @@ mod tests {
         assert!(!names.is_empty());
         for (id, name) in &names {
             assert!(
-                sample.gpus.contains_key(id),
+                sample.gpu(name).is_some(),
                 "no reading for {name} ({id}): {:?}",
                 sample.gpus
             );
@@ -780,9 +817,9 @@ mod tests {
             &capacities,
         );
         assert_eq!(sample.gpu("").unwrap().memory, Some(12.5));
-        assert_eq!(sample.gpu(IGPU).unwrap().memory, Some(0.0));
-        assert!(sample.gpu("luid_zero").is_none());
-        assert!(sample.gpu("luid_missing").is_none());
+        assert_eq!(sample.gpus[IGPU].memory, Some(0.0));
+        assert!(!sample.gpus.contains_key("luid_zero"));
+        assert!(!sample.gpus.contains_key("luid_missing"));
 
         let mut memory_only = Sample::default();
         add_gpu_memory(
@@ -857,11 +894,12 @@ mod tests {
         let sample = Sample {
             cpu: Some(114.0),
             gpus: two_gpus(),
+            gpu_names: two_gpu_names(),
             ..Sample::default()
         };
         let settings = Settings::from_payload(&json!({ "settings": {
             "rows": ["gpuEncode", "none", "cpuUtility", "gpuMax", "gpu3d"],
-            "gpu": IGPU, "gpuColor": "#ff0000"
+            "gpu": IGPU_NAME, "gpuColor": "#ff0000"
         } }));
         let payload = feedback(&sample, &settings);
         assert_eq!(payload["row1Label"]["value"], "GPU enc");
