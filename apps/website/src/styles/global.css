@@ -190,6 +190,14 @@ h1 {
 .prose li {
   margin: 8px 0;
 }
+.prose img {
+  display: block;
+  max-width: 100%;
+  height: auto;
+  margin: 16px 0;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+}
 .callout {
   background: rgba(109, 92, 255, 0.1);
   border: 1px solid var(--accent);
