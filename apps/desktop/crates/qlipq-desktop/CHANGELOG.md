@@ -5,6 +5,18 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.5](https://github.com/qcksys/QlipQ/compare/v0.1.4...v0.1.5) (2026-11-30)
+
+
+### Features
+
+* **streamdeck:** show CPU, GPU and VRAM bars with background sampling ([#32](https://github.com/qcksys/QlipQ/issues/32)) ([c9cb14c](https://github.com/qcksys/QlipQ/commit/c9cb14c90b1a9521f15b2d761c1d127ccf5c201f))
+
+
+### Bug Fixes
+
+* **streamdeck:** keep the chosen GPU after a reboot ([#34](https://github.com/qcksys/QlipQ/issues/34)) ([5206c87](https://github.com/qcksys/QlipQ/commit/5206c87e1db0e32f291c79cb45aeaa21dd291e5d))
+
 ## [0.1.4](https://github.com/qcksys/QlipQ/compare/v0.1.3...v0.1.4) (2026-11-28)
 
 
